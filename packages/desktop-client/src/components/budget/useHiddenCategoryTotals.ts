@@ -12,7 +12,7 @@ export type HiddenCategoryTotals = {
 };
 
 export function getHiddenCategoryAdjustment(
-  budgetType: string,
+  budgetType: 'envelope' | 'tracking',
   showHiddenCategories: boolean,
 ) {
   if (budgetType === 'tracking') {
