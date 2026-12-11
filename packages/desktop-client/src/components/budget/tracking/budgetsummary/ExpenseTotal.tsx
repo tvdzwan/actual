@@ -14,11 +14,10 @@ export function ExpenseTotal({ style }: ExpenseTotalProps) {
   const { t } = useTranslation();
   return (
     <BudgetTotal
-      title={t('Variable Expenses')}
+      title={t('Expenses')}
       current={trackingBudget.totalSpent}
       target={trackingBudget.totalBudgetedExpense}
       ProgressComponent={ExpenseProgress}
-      invertCurrent
       style={style}
     />
   );
