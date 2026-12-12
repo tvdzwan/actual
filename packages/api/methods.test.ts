@@ -2,6 +2,7 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 
 import type { RuleEntity } from '@actual-app/core/types/models';
+import Database from 'better-sqlite3';
 import { vi } from 'vitest';
 
 import * as api from './index';
@@ -9,6 +10,7 @@ import * as api from './index';
 declare global {
   var IS_TESTING: boolean;
   var currentMonth: string | null;
+  var currentDate: string | null;
 }
 
 // In tests we run from source; loot-core's API fs uses __dirname (for the built dist/).
@@ -44,6 +46,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   global.currentMonth = null;
+  global.currentDate = null;
   await api.shutdown();
 });
 
@@ -72,6 +75,82 @@ describe('API setup and teardown', () => {
     await expect(api.loadBudget(budgetName)).resolves.toBeUndefined();
 
     await expect(api.getBudgetMonths()).resolves.toMatchSnapshot();
+  });
+
+  test('opens a pre-26.12 budget without losing its data', async () => {
+    const month = '2023-10';
+    global.currentMonth = month;
+    global.currentDate = '2023-10-20';
+    await api.loadBudget(budgetName);
+
+    const accountId = await api.createAccount({ name: 'Checking' }, 0);
+    const groupId = await api.createCategoryGroup({ name: 'Expenses' });
+    const categoryId = await api.createCategory({
+      name: 'Hidden expense',
+      group_id: groupId,
+    });
+    await api.addTransactions(accountId, [
+      { date: '2023-10-10', amount: -1234, category: categoryId },
+    ]);
+    await api.setBudgetAmount(month, categoryId, 5000);
+    await api.setBudgetCarryover(month, categoryId, true);
+    await api.updateCategory(categoryId, { hidden: true });
+    await api.setPreference('flags.salaryDay', 'true');
+    await api.setPreference('salary-day', '15');
+    await api.shutdown();
+
+    const dbPath = path.join(
+      __dirname,
+      'mocks/budgets',
+      budgetName,
+      'db.sqlite',
+    );
+    const db = new Database(dbPath);
+    try {
+      // Reconstruct the prior schema and migration state in this test fixture.
+      db.exec('ALTER TABLE dashboard_pages DROP COLUMN sort_order');
+      expect(
+        db.prepare('DELETE FROM __migrations__ WHERE id = ?').run(1792441821604)
+          .changes,
+      ).toBe(1);
+    } finally {
+      db.close();
+    }
+
+    await api.init({ dataDir: path.join(__dirname, 'mocks/budgets') });
+    await api.loadBudget(budgetName);
+
+    expect(
+      await api.getTransactions(accountId, '2023-10-01', '2023-10-31'),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ amount: -1234, category: categoryId }),
+      ]),
+    );
+    expect(await api.getCategories()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: categoryId, hidden: true }),
+      ]),
+    );
+    expect(await api.getPreferences()).toMatchObject({
+      'flags.salaryDay': 'true',
+      'salary-day': '15',
+    });
+    await api.updateCategory(categoryId, { hidden: false });
+    expect((await api.getBudgetMonth(month)).categoryGroups).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: groupId,
+          categories: expect.arrayContaining([
+            expect.objectContaining({
+              id: categoryId,
+              budgeted: 5000,
+              carryover: true,
+            }),
+          ]),
+        }),
+      ]),
+    );
   });
 });
 
@@ -184,6 +263,7 @@ describe('API CRUD operations', () => {
   test('CategoryGroups: successfully update category groups', async () => {
     const month = '2023-10';
     global.currentMonth = month;
+    global.currentDate = `${month}-01`;
 
     // get existing category groups
     const groups = await api.getCategoryGroups();
@@ -255,6 +335,7 @@ describe('API CRUD operations', () => {
   test('Categories: successfully update categories', async () => {
     const month = '2023-10';
     global.currentMonth = month;
+    global.currentDate = `${month}-01`;
 
     // create our test category group
     const mainGroupId = await api.createCategoryGroup({
@@ -471,6 +552,7 @@ describe('API CRUD operations', () => {
   test('Budgets: successfully update budgets', async () => {
     const month = '2023-10';
     global.currentMonth = month;
+    global.currentDate = `${month}-01`;
 
     // create some new categories to test with
     const groupId = await api.createCategoryGroup({
@@ -505,6 +587,7 @@ describe('API CRUD operations', () => {
   test('Budgets: successfully apply a category template', async () => {
     const month = '2023-10';
     global.currentMonth = month;
+    global.currentDate = `${month}-01`;
 
     const groupId = await api.createCategoryGroup({
       name: 'tests',

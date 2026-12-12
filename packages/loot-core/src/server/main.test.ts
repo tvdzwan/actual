@@ -36,6 +36,7 @@ afterEach(async () => {
   connection.resetEvents();
   enableGlobalMutations();
   global.currentMonth = null;
+  global.currentDate = null;
 });
 
 async function createTestBudget(name) {
@@ -297,6 +298,7 @@ describe('Budget', () => {
     // Fast-forward in time to a future month and make sure it creates
     // budgets for the months in the future
     global.currentMonth = '2017-02';
+    global.currentDate = '2017-02-01';
 
     bounds = await runHandler(handlers['get-budget-bounds']);
     expect(bounds.start).toBe('2016-02');
