@@ -295,7 +295,7 @@ export type BudgetComponents = {
   ExpenseGroupComponent: ComponentType<CategoryGroupMonthProps>;
   IncomeCategoryComponent: ComponentType<CategoryMonthProps>;
   IncomeGroupComponent: ComponentType<CategoryGroupMonthProps>;
-  BudgetTotalsComponent: ComponentType<{ month: string }>;
+  BudgetTotalsComponent: ComponentType;
   IncomeHeaderComponent: ComponentType;
 };
 

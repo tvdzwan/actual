@@ -24,7 +24,6 @@ import { useUndo } from '#hooks/useUndo';
 
 import { BudgetMonthMenu } from './BudgetMonthMenu';
 import { ExpenseTotal } from './ExpenseTotal';
-import { HiddenExpenseTotal } from './HiddenExpenseTotal';
 import { IncomeTotal } from './IncomeTotal';
 import { Saved } from './Saved';
 
@@ -248,7 +247,6 @@ export function BudgetSummary({ month }: BudgetSummaryProps) {
           >
             <IncomeTotal />
             <ExpenseTotal />
-            <HiddenExpenseTotal month={month} />
           </SpaceBetween>
         )}
 
@@ -262,11 +260,10 @@ export function BudgetSummary({ month }: BudgetSummaryProps) {
               borderTop: '1px solid ' + theme.tableBorder,
             }}
           >
-            <Saved month={month} projected={month >= currentMonth} />
+            <Saved projected={month >= currentMonth} />
           </View>
         ) : (
           <Saved
-            month={month}
             projected={month >= currentMonth}
             style={{ marginTop: 13, marginBottom: 20 }}
           />

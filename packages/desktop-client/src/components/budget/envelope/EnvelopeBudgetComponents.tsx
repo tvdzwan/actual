@@ -16,11 +16,6 @@ import { View } from '@actual-app/components/view';
 import { css } from '@emotion/css';
 
 import { BalanceWithCarryover } from '#components/budget/BalanceWithCarryover';
-import {
-  getHiddenCategoryAdjustment,
-  useHiddenCategoryTotals,
-  useHiddenExpenseTotals,
-} from '#components/budget/useHiddenCategoryTotals';
 import { makeAmountGrey } from '#components/budget/util';
 import { NotesButton } from '#components/NotesButton';
 import { CellValue, CellValueText } from '#components/spreadsheet/CellValue';
@@ -28,7 +23,6 @@ import { Field, Row, SheetCell } from '#components/table';
 import type { SheetCellProps } from '#components/table';
 import { useCategoryScheduleGoalTemplateIndicator } from '#hooks/useCategoryScheduleGoalTemplateIndicator';
 import { useFormat } from '#hooks/useFormat';
-import { useLocalPref } from '#hooks/useLocalPref';
 import { useNavigate } from '#hooks/useNavigate';
 import { useSheetName } from '#hooks/useSheetName';
 import { useSheetValue } from '#hooks/useSheetValue';
@@ -79,20 +73,7 @@ const cellStyle: CSSProperties = {
   fontWeight: 600,
 };
 
-export const BudgetTotalsMonth = memo(function BudgetTotalsMonth({
-  month,
-}: {
-  month: string;
-}) {
-  const [showHiddenCategories = false] = useLocalPref(
-    'budget.showHiddenCategories',
-  );
-  const hiddenCategoryTotals = useHiddenExpenseTotals(month);
-  const hiddenCategoryAdjustment = getHiddenCategoryAdjustment(
-    'envelope',
-    showHiddenCategories,
-  );
-
+export const BudgetTotalsMonth = memo(function BudgetTotalsMonth() {
   return (
     <View
       style={{
@@ -113,14 +94,7 @@ export const BudgetTotalsMonth = memo(function BudgetTotalsMonth({
           type="financial"
         >
           {props => (
-            <CellValueText
-              {...props}
-              value={
-                -props.value +
-                hiddenCategoryAdjustment * hiddenCategoryTotals.budgeted
-              }
-              style={cellStyle}
-            />
+            <CellValueText {...props} value={-props.value} style={cellStyle} />
           )}
         </EnvelopeCellValue>
       </View>
@@ -129,16 +103,7 @@ export const BudgetTotalsMonth = memo(function BudgetTotalsMonth({
           <Trans>Spent</Trans>
         </Text>
         <EnvelopeCellValue binding={envelopeBudget.totalSpent} type="financial">
-          {props => (
-            <CellValueText
-              {...props}
-              value={
-                props.value +
-                hiddenCategoryAdjustment * hiddenCategoryTotals.spent
-              }
-              style={cellStyle}
-            />
-          )}
+          {props => <CellValueText {...props} style={cellStyle} />}
         </EnvelopeCellValue>
       </View>
       <View style={headerLabelStyle}>
@@ -149,16 +114,7 @@ export const BudgetTotalsMonth = memo(function BudgetTotalsMonth({
           binding={envelopeBudget.totalBalance}
           type="financial"
         >
-          {props => (
-            <CellValueText
-              {...props}
-              value={
-                props.value +
-                hiddenCategoryAdjustment * hiddenCategoryTotals.balance
-              }
-              style={cellStyle}
-            />
-          )}
+          {props => <CellValueText {...props} style={cellStyle} />}
         </EnvelopeCellValue>
       </View>
     </View>
@@ -188,17 +144,6 @@ export const ExpenseGroupMonth = memo(function ExpenseGroupMonth({
 }: CategoryGroupMonthProps) {
   const { currentMonth } = useEnvelopeBudget();
   const { id } = group;
-  const [showHiddenCategories = false] = useLocalPref(
-    'budget.showHiddenCategories',
-  );
-  const hiddenCategoryTotals = useHiddenCategoryTotals(
-    month,
-    group.categories ?? [],
-  );
-  const hiddenCategoryAdjustment = getHiddenCategoryAdjustment(
-    'envelope',
-    showHiddenCategories,
-  );
 
   return (
     <View
@@ -211,68 +156,40 @@ export const ExpenseGroupMonth = memo(function ExpenseGroupMonth({
             : theme.budgetHeaderOtherMonth,
       }}
     >
-      <EnvelopeCellValue
-        binding={envelopeBudget.groupBudgeted(id)}
-        type="financial"
-      >
-        {props => (
-          <View
-            style={{ flex: 1, textAlign: 'right', justifyContent: 'center' }}
-          >
-            <CellValueText
-              {...props}
-              value={
-                props.value +
-                hiddenCategoryAdjustment * hiddenCategoryTotals.budgeted
-              }
-              style={{ fontWeight: 600, ...styles.tnum }}
-            />
-          </View>
-        )}
-      </EnvelopeCellValue>
-      <EnvelopeCellValue
-        binding={envelopeBudget.groupSumAmount(id)}
-        type="financial"
-      >
-        {props => (
-          <View
-            style={{ flex: 1, textAlign: 'right', justifyContent: 'center' }}
-          >
-            <CellValueText
-              {...props}
-              value={
-                props.value +
-                hiddenCategoryAdjustment * hiddenCategoryTotals.spent
-              }
-              style={{ fontWeight: 600, ...styles.tnum }}
-            />
-          </View>
-        )}
-      </EnvelopeCellValue>
-      <EnvelopeCellValue
-        binding={envelopeBudget.groupBalance(id)}
-        type="financial"
-      >
-        {props => (
-          <View
-            style={{
-              flex: 1,
-              textAlign: 'right',
-              justifyContent: 'center',
-              paddingRight: styles.monthRightPadding,
-            }}
-          >
-            <CellValueText
-              {...props}
-              value={
-                props.value +
-                hiddenCategoryAdjustment * hiddenCategoryTotals.balance
-              }
-              style={{ fontWeight: 600, ...styles.tnum }}
-            />
-          </View>
-        )}
-      </EnvelopeCellValue>
+      <EnvelopeSheetCell
+        name="budgeted"
+        width="flex"
+        textAlign="right"
+        style={{ fontWeight: 600, ...styles.tnum }}
+        valueProps={{
+          binding: envelopeBudget.groupBudgeted(id),
+          type: 'financial',
+        }}
+      />
+      <EnvelopeSheetCell
+        name="spent"
+        width="flex"
+        textAlign="right"
+        style={{ fontWeight: 600, ...styles.tnum }}
+        valueProps={{
+          binding: envelopeBudget.groupSumAmount(id),
+          type: 'financial',
+        }}
+      />
+      <EnvelopeSheetCell
+        name="balance"
+        width="flex"
+        textAlign="right"
+        style={{
+          fontWeight: 600,
+          paddingRight: styles.monthRightPadding,
+          ...styles.tnum,
+        }}
+        valueProps={{
+          binding: envelopeBudget.groupBalance(id),
+          type: 'financial',
+        }}
+      />
     </View>
   );
 });
@@ -637,51 +554,31 @@ export const ExpenseCategoryMonth = memo(function ExpenseCategoryMonth({
   );
 });
 
-export function IncomeGroupMonth({ month, group }: CategoryGroupMonthProps) {
+type IncomeGroupMonthProps = {
+  month: string;
+};
+export function IncomeGroupMonth({ month }: IncomeGroupMonthProps) {
   const { currentMonth } = useEnvelopeBudget();
-  const [showHiddenCategories = false] = useLocalPref(
-    'budget.showHiddenCategories',
-  );
-  const hiddenCategoryTotals = useHiddenCategoryTotals(
-    month,
-    group.categories ?? [],
-  );
-  const hiddenCategoryAdjustment = getHiddenCategoryAdjustment(
-    'envelope',
-    showHiddenCategories,
-  );
-
   return (
     <View style={{ flex: 1 }}>
-      <EnvelopeCellValue
-        binding={envelopeBudget.groupIncomeReceived}
-        type="financial"
-      >
-        {props => (
-          <View
-            style={{
-              flex: 1,
-              textAlign: 'right',
-              justifyContent: 'center',
-              paddingRight: styles.monthRightPadding,
-              fontWeight: 600,
-              ...styles.tnum,
-              backgroundColor:
-                month === currentMonth
-                  ? theme.budgetHeaderCurrentMonth
-                  : theme.budgetHeaderOtherMonth,
-            }}
-          >
-            <CellValueText
-              {...props}
-              value={
-                props.value +
-                hiddenCategoryAdjustment * hiddenCategoryTotals.spent
-              }
-            />
-          </View>
-        )}
-      </EnvelopeCellValue>
+      <EnvelopeSheetCell
+        name="received"
+        width="flex"
+        textAlign="right"
+        style={{
+          fontWeight: 600,
+          paddingRight: styles.monthRightPadding,
+          ...styles.tnum,
+          backgroundColor:
+            month === currentMonth
+              ? theme.budgetHeaderCurrentMonth
+              : theme.budgetHeaderOtherMonth,
+        }}
+        valueProps={{
+          binding: envelopeBudget.groupIncomeReceived,
+          type: 'financial',
+        }}
+      />
     </View>
   );
 }

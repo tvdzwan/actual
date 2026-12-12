@@ -180,7 +180,7 @@ export const BudgetTotals = memo(function BudgetTotals({
         </Popover>
       </View>
       <RenderMonths>
-        {({ month }) => <MonthComponent month={month} />}
+        <MonthComponent />
       </RenderMonths>
     </View>
   );
