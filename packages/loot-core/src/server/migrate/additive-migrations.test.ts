@@ -1,9 +1,9 @@
 import * as nativeFs from 'fs';
 import * as path from 'path';
 
-import type { Database } from '@jlongster/sql.js';
 import { describe, expect, it } from 'vitest';
 
+import type { Database } from '#platform/server/sqlite';
 import * as sqlite from '#platform/server/sqlite';
 
 import {
@@ -59,6 +59,116 @@ async function violationsFor(
 }
 
 describe('migrations are additive-only', () => {
+  it('preserves existing budget data when upgrading from the fork to 26.12.0', async () => {
+    const db = await openTestDb(nativeFs.readFileSync(INIT_SQL, 'utf8'));
+    try {
+      const lastPreReleaseMigrationId = 1788468782000;
+      const dashboardSortMigrationId = 1792441821604;
+      const migrations = await getMigrationList(MIGRATIONS_DIR);
+      for (const name of migrations) {
+        if (getMigrationId(name) <= lastPreReleaseMigrationId) {
+          await applyMigration(db, name, MIGRATIONS_DIR);
+        }
+      }
+
+      sqlite.runQuery(db, 'INSERT INTO accounts (id, name) VALUES (?, ?)', [
+        'account',
+        'Checking',
+      ]);
+      sqlite.runQuery(
+        db,
+        'INSERT INTO category_groups (id, name) VALUES (?, ?)',
+        ['group', 'Expenses'],
+      );
+      sqlite.runQuery(
+        db,
+        'INSERT INTO categories (id, name, cat_group, hidden) VALUES (?, ?, ?, ?)',
+        ['category', 'Hidden expense', 'group', 1],
+      );
+      sqlite.runQuery(
+        db,
+        'INSERT INTO transactions (id, acct, category, amount, date) VALUES (?, ?, ?, ?, ?)',
+        ['transaction', 'account', 'category', -1234, 20261015],
+      );
+      sqlite.runQuery(
+        db,
+        'INSERT INTO zero_budgets (id, month, category, amount, carryover) VALUES (?, ?, ?, ?, ?)',
+        ['202610-category', 202610, 'category', 5000, 1],
+      );
+      sqlite.runQuery(db, 'INSERT INTO preferences (id, value) VALUES (?, ?)', [
+        'salary-day',
+        '15',
+      ]);
+      sqlite.runQuery(db, 'INSERT INTO preferences (id, value) VALUES (?, ?)', [
+        'flags.salaryDay',
+        'true',
+      ]);
+
+      expect(await getAppliedMigrations(db)).not.toContain(
+        dashboardSortMigrationId,
+      );
+      await withMigrationsDir(MIGRATIONS_DIR, async () => {
+        await migrate(db);
+      });
+
+      expect(await getAppliedMigrations(db)).toContain(
+        dashboardSortMigrationId,
+      );
+      expect(
+        sqlite.runQuery(
+          db,
+          'SELECT name, sort_order FROM dashboard_pages WHERE tombstone = 0',
+          [],
+          true,
+        ),
+      ).toEqual([{ name: 'Main', sort_order: 16384 }]);
+      expect(
+        sqlite.runQuery(
+          db,
+          'SELECT acct, category, amount, date FROM transactions WHERE id = ?',
+          ['transaction'],
+          true,
+        ),
+      ).toEqual([
+        {
+          acct: 'account',
+          category: 'category',
+          amount: -1234,
+          date: 20261015,
+        },
+      ]);
+      expect(
+        sqlite.runQuery(
+          db,
+          'SELECT hidden, cat_group FROM categories WHERE id = ?',
+          ['category'],
+          true,
+        ),
+      ).toEqual([{ hidden: 1, cat_group: 'group' }]);
+      expect(
+        sqlite.runQuery(
+          db,
+          'SELECT amount, carryover FROM zero_budgets WHERE id = ?',
+          ['202610-category'],
+          true,
+        ),
+      ).toEqual([{ amount: 5000, carryover: 1 }]);
+      expect(
+        sqlite.runQuery(
+          db,
+          'SELECT id, value FROM preferences WHERE id IN (?, ?) ORDER BY id',
+          ['salary-day', 'flags.salaryDay'],
+          true,
+        ),
+      ).toEqual([
+        { id: 'flags.salaryDay', value: 'true' },
+        { id: 'salary-day', value: '15' },
+      ]);
+    } finally {
+      sqlite.closeDatabase(db);
+    }
+  });
+
   it('new migrations carry post-cutoff ids', async () => {
     // `checkDatabaseValidity` treats an unknown pre-cutoff id as
     // corruption, so merging a migration with a pre-cutoff id (e.g. a

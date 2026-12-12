@@ -2,6 +2,7 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 
 import type { RuleEntity } from '@actual-app/core/types/models';
+import Database from 'better-sqlite3';
 import { vi } from 'vitest';
 
 import * as api from './index';
@@ -9,6 +10,7 @@ import * as api from './index';
 declare global {
   var IS_TESTING: boolean;
   var currentMonth: string | null;
+  var currentDate: string | null;
 }
 
 // In tests we run from source; loot-core's API fs uses __dirname (for the built dist/).
@@ -44,6 +46,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   global.currentMonth = null;
+  global.currentDate = null;
   await api.shutdown();
 });
 
@@ -72,6 +75,82 @@ describe('API setup and teardown', () => {
     await expect(api.loadBudget(budgetName)).resolves.toBeUndefined();
 
     await expect(api.getBudgetMonths()).resolves.toMatchSnapshot();
+  });
+
+  test('opens a pre-26.12 budget without losing its data', async () => {
+    const month = '2023-10';
+    global.currentMonth = month;
+    global.currentDate = '2023-10-20';
+    await api.loadBudget(budgetName);
+
+    const accountId = await api.createAccount({ name: 'Checking' }, 0);
+    const groupId = await api.createCategoryGroup({ name: 'Expenses' });
+    const categoryId = await api.createCategory({
+      name: 'Hidden expense',
+      group_id: groupId,
+    });
+    await api.addTransactions(accountId, [
+      { date: '2023-10-10', amount: -1234, category: categoryId },
+    ]);
+    await api.setBudgetAmount(month, categoryId, 5000);
+    await api.setBudgetCarryover(month, categoryId, true);
+    await api.updateCategory(categoryId, { hidden: true });
+    await api.setPreference('flags.salaryDay', 'true');
+    await api.setPreference('salary-day', '15');
+    await api.shutdown();
+
+    const dbPath = path.join(
+      __dirname,
+      'mocks/budgets',
+      budgetName,
+      'db.sqlite',
+    );
+    const db = new Database(dbPath);
+    try {
+      // Reconstruct the prior schema and migration state in this test fixture.
+      db.exec('ALTER TABLE dashboard_pages DROP COLUMN sort_order');
+      expect(
+        db.prepare('DELETE FROM __migrations__ WHERE id = ?').run(1792441821604)
+          .changes,
+      ).toBe(1);
+    } finally {
+      db.close();
+    }
+
+    await api.init({ dataDir: path.join(__dirname, 'mocks/budgets') });
+    await api.loadBudget(budgetName);
+
+    expect(
+      await api.getTransactions(accountId, '2023-10-01', '2023-10-31'),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ amount: -1234, category: categoryId }),
+      ]),
+    );
+    expect(await api.getCategories()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: categoryId, hidden: true }),
+      ]),
+    );
+    expect(await api.getPreferences()).toMatchObject({
+      'flags.salaryDay': 'true',
+      'salary-day': '15',
+    });
+    await api.updateCategory(categoryId, { hidden: false });
+    expect((await api.getBudgetMonth(month)).categoryGroups).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: groupId,
+          categories: expect.arrayContaining([
+            expect.objectContaining({
+              id: categoryId,
+              budgeted: 5000,
+              carryover: true,
+            }),
+          ]),
+        }),
+      ]),
+    );
   });
 });
 
@@ -184,6 +263,7 @@ describe('API CRUD operations', () => {
   test('CategoryGroups: successfully update category groups', async () => {
     const month = '2023-10';
     global.currentMonth = month;
+    global.currentDate = `${month}-01`;
 
     // get existing category groups
     const groups = await api.getCategoryGroups();
@@ -255,6 +335,7 @@ describe('API CRUD operations', () => {
   test('Categories: successfully update categories', async () => {
     const month = '2023-10';
     global.currentMonth = month;
+    global.currentDate = `${month}-01`;
 
     // create our test category group
     const mainGroupId = await api.createCategoryGroup({
@@ -471,6 +552,7 @@ describe('API CRUD operations', () => {
   test('Budgets: successfully update budgets', async () => {
     const month = '2023-10';
     global.currentMonth = month;
+    global.currentDate = `${month}-01`;
 
     // create some new categories to test with
     const groupId = await api.createCategoryGroup({
@@ -495,6 +577,79 @@ describe('API CRUD operations', () => {
               budgeted: 100,
               carryover: true,
             }),
+          ]),
+        }),
+      ]),
+    );
+  });
+
+  // apis: applyCategoryTemplate, getCategoryTemplateAmount
+  test('Budgets: successfully apply a category template', async () => {
+    const month = '2023-10';
+    global.currentMonth = month;
+    global.currentDate = `${month}-01`;
+
+    const groupId = await api.createCategoryGroup({
+      name: 'tests',
+    });
+    const categoryId = await api.createCategory({
+      name: 'test-template',
+      group_id: groupId,
+    });
+    const noTemplateId = await api.createCategory({
+      name: 'test-no-template',
+      group_id: groupId,
+    });
+    await api.updateNote(categoryId, '#template 50');
+
+    expect(await api.getCategoryTemplateAmount(month, categoryId)).toBe(5000);
+    // The preview parses the note without storing its templates.
+    const { data: previewed } = (await api.aqlQuery(
+      api.q('categories').filter({ id: categoryId }).select(['goal_def']),
+    )) as { data: Array<{ goal_def: string | null }> };
+    expect(previewed).toEqual([expect.objectContaining({ goal_def: null })]);
+
+    await api.setBudgetAmount(month, categoryId, 100);
+    await api.applyCategoryTemplate(month, categoryId);
+
+    const budgetMonth = await api.getBudgetMonth(month);
+    expect(budgetMonth.categoryGroups).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: groupId,
+          categories: expect.arrayContaining([
+            expect.objectContaining({ id: categoryId, budgeted: 5000 }),
+          ]),
+        }),
+      ]),
+    );
+
+    await expect(
+      api.applyCategoryTemplate(month, noTemplateId),
+    ).rejects.toThrow('has no template');
+    await expect(
+      api.getCategoryTemplateAmount(month, noTemplateId),
+    ).rejects.toThrow('has no template');
+
+    await api.updateNote(categoryId, '#goal 100\n#goal 200');
+    await expect(
+      api.getCategoryTemplateAmount(month, categoryId),
+    ).rejects.toThrow('Only one #goal is allowed per category');
+
+    await api.updateNote(categoryId, '#template 70\n#template nonsense');
+    await expect(api.applyCategoryTemplate(month, categoryId)).rejects.toThrow(
+      '#template nonsense',
+    );
+    await expect(
+      api.getCategoryTemplateAmount(month, categoryId),
+    ).rejects.toThrow('#template nonsense');
+    const unchangedMonth = await api.getBudgetMonth(month);
+    expect(unchangedMonth.categoryGroups).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: groupId,
+          categories: expect.arrayContaining([
+            expect.objectContaining({ id: categoryId, budgeted: 5000 }),
           ]),
         }),
       ]),
@@ -1138,6 +1293,47 @@ describe('API CRUD operations', () => {
     expect(parent.amount).toBe(300);
   });
 
+  test('Transactions: update and delete are applied before they resolve', async () => {
+    const fromId = await api.createAccount({ name: 'from-account' }, 0);
+    const toId = await api.createAccount({ name: 'to-account' }, 0);
+    await api.addTransactions(fromId, [
+      { date: '2023-11-03', amount: -100 },
+      { date: '2023-11-04', amount: -200 },
+    ]);
+    const [first, second] = await api.getTransactions(
+      fromId,
+      '2023-11-01',
+      '2023-11-30',
+    );
+    const transferPayee = (await api.getPayees()).find(
+      payee => payee.transfer_acct === toId,
+    );
+    if (!transferPayee) {
+      throw new Error('transfer payee not found');
+    }
+
+    // Setting a transfer payee creates the other leg in the target account
+    expect(
+      await api.updateTransaction(first.id, { payee: transferPayee.id }),
+    ).toBeDefined();
+    expect(
+      await api.updateTransaction(second.id, { payee: transferPayee.id }),
+    ).toBeDefined();
+    expect(
+      await api.getTransactions(toId, '2023-11-01', '2023-11-30'),
+    ).toHaveLength(2);
+
+    // Deleting one leg of a transfer removes the other leg too
+    expect(await api.deleteTransaction(first.id)).toBeDefined();
+    expect(await api.deleteTransaction(second.id)).toBeDefined();
+    expect(
+      await api.getTransactions(fromId, '2023-11-01', '2023-11-30'),
+    ).toHaveLength(0);
+    expect(
+      await api.getTransactions(toId, '2023-11-01', '2023-11-30'),
+    ).toHaveLength(0);
+  });
+
   // apis: mergeTransactions
   test('Transactions: successfully merge two transactions', async () => {
     const accountId = await api.createAccount({ name: 'test-account' }, 0);
@@ -1598,5 +1794,110 @@ describe('API preferences: setPreference', () => {
     expect(preferences[`csv-mappings-${budgetName}`]).toBe(
       'col1:name,col2:amount',
     );
+  });
+});
+
+describe('Dashboard and widget operations', () => {
+  beforeEach(async () => {
+    await api.loadBudget(budgetName);
+  });
+
+  test('successfully manages dashboard pages and widgets', async () => {
+    // 1. Get existing dashboard pages
+    const pages = await api.getDashboardPages();
+    expect(pages.length).toBeGreaterThan(0);
+
+    // 2. Create a new dashboard page
+    const pageId = await api.createDashboardPage('Custom Page');
+    expect(typeof pageId).toBe('string');
+
+    // 3. Rename dashboard page
+    await api.renameDashboardPage(pageId, 'Renamed Page');
+    const updatedPages = await api.getDashboardPages();
+    const renamed = updatedPages.find(p => p.id === pageId);
+    expect(renamed?.name).toBe('Renamed Page');
+
+    // 4. Add widget with explicit coordinates
+    await api.addDashboardWidget({
+      type: 'net-worth-card',
+      width: 6,
+      height: 3,
+      x: 0,
+      y: 0,
+      dashboard_page_id: pageId,
+    });
+
+    // 5. Add widget with auto-calculated coordinates
+    await api.addDashboardWidget({
+      type: 'cash-flow-card',
+      width: 6,
+      height: 3,
+      dashboard_page_id: pageId,
+    });
+
+    // 5c. Add custom-report widget with valid metadata
+    await api.addDashboardWidget({
+      type: 'custom-report',
+      width: 4,
+      height: 2,
+      dashboard_page_id: pageId,
+      meta: { id: 'report-id-1' },
+    });
+
+    // 6. Get widgets for the page
+    const widgets = await api.getDashboardWidgets(pageId);
+    expect(widgets.length).toBe(3);
+    const netWorth = widgets.find(w => w.type === 'net-worth-card');
+    const cashFlow = widgets.find(w => w.type === 'cash-flow-card');
+    const customReport = widgets.find(w => w.type === 'custom-report');
+    expect(netWorth).toBeDefined();
+    expect(cashFlow).toBeDefined();
+    expect(customReport).toBeDefined();
+    expect(netWorth?.width).toBe(6);
+    expect(customReport?.meta).toEqual({ id: 'report-id-1' });
+
+    // 7. Update single widget
+    if (netWorth && cashFlow && customReport) {
+      await api.updateDashboardWidget({
+        id: netWorth.id,
+        width: 12,
+      });
+      const reloadedWidgets = await api.getDashboardWidgets(pageId);
+      const updatedWidget = reloadedWidgets.find(w => w.id === netWorth.id);
+      expect(updatedWidget?.width).toBe(12);
+
+      // 7b. Partial update on custom-report preserves meta
+      await api.updateDashboardWidget({
+        id: customReport.id,
+        width: 8,
+      });
+      const updatedCustomReport = (await api.getDashboardWidgets(pageId)).find(
+        w => w.id === customReport.id,
+      );
+      expect(updatedCustomReport?.width).toBe(8);
+      expect(updatedCustomReport?.meta).toEqual({ id: 'report-id-1' });
+
+      // 8. Update dashboard layout batch with multiple widgets
+      await api.updateDashboard([
+        { id: netWorth.id, x: 1, y: 1 },
+        { id: cashFlow.id, x: 7, y: 1 },
+      ]);
+      const batchWidgets = await api.getDashboardWidgets(pageId);
+      const batchUpdatedNetWorth = batchWidgets.find(w => w.id === netWorth.id);
+      const batchUpdatedCashFlow = batchWidgets.find(w => w.id === cashFlow.id);
+      expect(batchUpdatedNetWorth?.x).toBe(1);
+      expect(batchUpdatedCashFlow?.x).toBe(7);
+
+      // 9. Remove widget
+      await api.removeDashboardWidget(netWorth.id);
+      const remainingWidgets = await api.getDashboardWidgets(pageId);
+      expect(remainingWidgets.find(w => w.id === netWorth.id)).toBeUndefined();
+      expect(remainingWidgets.length).toBe(2);
+    }
+
+    // 10. Delete the custom dashboard page
+    await api.deleteDashboardPage(pageId);
+    const finalPages = await api.getDashboardPages();
+    expect(finalPages.find(p => p.id === pageId)).toBeUndefined();
   });
 });
