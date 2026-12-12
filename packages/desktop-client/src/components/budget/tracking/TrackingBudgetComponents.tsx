@@ -25,6 +25,7 @@ import { CellValue, CellValueText } from '#components/spreadsheet/CellValue';
 import { Field, SheetCell } from '#components/table';
 import type { SheetCellProps } from '#components/table';
 import { useCategoryScheduleGoalTemplateIndicator } from '#hooks/useCategoryScheduleGoalTemplateIndicator';
+import { useFeatureFlag } from '#hooks/useFeatureFlag';
 import { useFormat } from '#hooks/useFormat';
 import { useNavigate } from '#hooks/useNavigate';
 import { useSheetValue } from '#hooks/useSheetValue';
@@ -227,6 +228,12 @@ export const CategoryMonth = memo(function CategoryMonth({
     });
 
   const showScheduleIndicator = schedule && scheduleStatus;
+
+  const isGoalTemplatesEnabled = useFeatureFlag('goalTemplatesEnabled');
+  const goal = useTrackingSheetValue(trackingBudget.catGoal(category.id));
+  // Income rows without a goal keep their plain received amount
+  const showsIncomeGoal =
+    category.is_income && isGoalTemplatesEnabled && goal != null;
 
   return (
     <View
@@ -442,23 +449,38 @@ export const CategoryMonth = memo(function CategoryMonth({
               </Button>
             </View>
           )}
-          <TrackingCellValue
-            binding={trackingBudget.catSumAmount(category.id)}
-            type="financial"
-          >
-            {props => (
-              <CellValueText
-                {...props}
-                className={css({
-                  cursor: 'pointer',
-                  ':hover': {
-                    textDecoration: 'underline',
-                  },
-                  ...makeAmountGrey(props.value),
-                })}
+          {showsIncomeGoal ? (
+            // Shows the income goal on the amount received. The wrapper keeps
+            // the goal ring beside the amount, after any schedule indicator
+            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+              <BalanceWithCarryover
+                isIncome
+                carryover={trackingBudget.catCarryover(category.id)}
+                balance={trackingBudget.catSumAmount(category.id)}
+                goal={trackingBudget.catGoal(category.id)}
+                budgeted={trackingBudget.catBudgeted(category.id)}
+                longGoal={trackingBudget.catLongGoal(category.id)}
               />
-            )}
-          </TrackingCellValue>
+            </View>
+          ) : (
+            <TrackingCellValue
+              binding={trackingBudget.catSumAmount(category.id)}
+              type="financial"
+            >
+              {props => (
+                <CellValueText
+                  {...props}
+                  className={css({
+                    cursor: 'pointer',
+                    ':hover': {
+                      textDecoration: 'underline',
+                    },
+                    ...makeAmountGrey(props.value),
+                  })}
+                />
+              )}
+            </TrackingCellValue>
+          )}
         </View>
       </Field>
 
